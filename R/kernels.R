@@ -24,17 +24,33 @@ EPS <- 1e-12
   cbind(box[1] + (coords[, 1] - box[1] + shift[1]) %% box[2], box[3] + (coords[, 2] - box[3] + shift[2]) %% box[4])
 }
 
-# shifts (microns) with toroidal length >= min_shift; the first row is the observed layout (0, 0)
-.shifts <- function(B, box, min_shift, seed) {
-  set.seed(seed); out <- matrix(0, 0, 2); tries <- 0
-  while (nrow(out) < B && tries < 100) {
-    tries <- tries + 1
-    s <- cbind(stats::runif(4 * B, 0, box[2]), stats::runif(4 * B, 0, box[4]))
-    dx <- pmin(s[, 1], box[2] - s[, 1]); dy <- pmin(s[, 2], box[4] - s[, 2])
-    out <- rbind(out, s[sqrt(dx^2 + dy^2) >= min_shift, , drop = FALSE])
-  }
-  if (nrow(out) < B) stop("no shifts of at least min_shift fit in the section; lower min_shift")
-  rbind(c(0, 0), out[seq_len(B), , drop = FALSE])
+# evaluate `expr` with a seed, leaving the caller's random number stream untouched
+.with_seed <- function(seed, expr) {
+  ge <- globalenv(); old <- if (exists(".Random.seed", envir = ge, inherits = FALSE)) get(".Random.seed", envir = ge) else NULL
+  on.exit(if (is.null(old)) suppressWarnings(rm(".Random.seed", envir = ge)) else assign(".Random.seed", old, envir = ge))
+  set.seed(seed); expr
+}
+
+# n shifts (microns) with toroidal length >= min_shift. Candidates are drawn in fixed batches, so the first m
+# shifts are the same for every n >= m (adding shifts never changes the earlier ones).
+.shifts <- function(n, box, min_shift, seed) {
+  .with_seed(seed, {
+    out <- matrix(0, 0, 2); tries <- 0
+    while (nrow(out) < n && tries < 100 + n / 16) {
+      tries <- tries + 1
+      s <- cbind(stats::runif(1024, 0, box[2]), stats::runif(1024, 0, box[4]))
+      dx <- pmin(s[, 1], box[2] - s[, 1]); dy <- pmin(s[, 2], box[4] - s[, 2])
+      out <- rbind(out, s[sqrt(dx^2 + dy^2) >= min_shift, , drop = FALSE])
+    }
+    if (nrow(out) < n) stop("no shifts of at least min_shift fit in the section; lower min_shift")
+    out[seq_len(n), , drop = FALSE]
+  })
+}
+
+# independent neighbourhoods of a Gaussian scale: sigma x sigma squares that hold cells
+.n_blocks <- function(coords, sigma) {
+  gx <- floor((coords[, 1] - min(coords[, 1])) / sigma); gy <- floor((coords[, 2] - min(coords[, 2])) / sigma)
+  length(unique(gx + gy * (max(gx) + 1)))
 }
 
 # Grid for a Gaussian scale: bin index per cell and a banded blur operator (zero padded, no wrap)

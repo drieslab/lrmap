@@ -1,5 +1,7 @@
-# small simulated sections use short shifts on purpose; the min_shift warning is tested on its own below
-lrmap <- function(...) suppressWarnings(lrmap::lrmap(...))
+# small simulated sections use short shifts on purpose and are below the size the shift null needs: the checks
+# for both (min_shift warning, min_blocks) and the extra shifts (max_shifts) are off here and tested on their own
+lrmap <- function(..., min_blocks = 0, max_shifts = 0, tail = FALSE)
+  suppressWarnings(lrmap::lrmap(..., min_blocks = min_blocks, max_shifts = max_shifts, tail = tail))
 
 sim <- lrmap_simulate("touch", size = 600, n_clusters = 4, seed = 3)
 Y <- t(as.matrix(sim$counts)) * (100 / sim$lib); tc <- match(sim$types, sort(unique(sim$types)))
@@ -13,10 +15,16 @@ test_that("the lr table: subunits, coverage, duplicates", {
   expect_equal(tb$n, 3); expect_equal(tb$n_covered, 2); expect_equal(tb$table$rg[[2]], c("R1", "R2"))
 })
 
-test_that("complex entities: minimum for ligands, mean for receptors, detection of all subunits", {
-  M <- Matrix::Matrix(cbind(a = c(0, 2, 3), b = c(1, 0, 5)), sparse = TRUE)
-  l <- lrmap:::.entities_sparse("x", list(c("a", "b")), M, "min"); r <- lrmap:::.entities_sparse("x", list(c("a", "b")), M, "mean")
-  expect_equal(as.vector(l$E), c(0, 0, 3)); expect_equal(as.vector(r$E), c(0.5, 1, 4)); expect_equal(as.vector(l$D), c(0, 0, 1))
+test_that("complex entities: minimum over ligand subunits, mean over receptor subunits", {
+  lrc <- data.frame(ligand = "L_G1", receptor = "R_G2", ligand_subunits = "L_G1", receptor_subunits = "R_G2")
+  f <- lrmap(sim$counts, sim$coords, sim$types, lrc, lib = sim$lib, B = 5, min_shift = 150, scales = "contact",
+             min_det = 0, verbose = FALSE)
+  y <- t(as.matrix(sim$counts[c("L", "G1", "R", "G2"), ])) * 100 / sim$lib
+  ref <- sim$counts[1:2, ]; ref[1, ] <- pmin(y[, "L"], y[, "G1"]); ref[2, ] <- (y[, "R"] + y[, "G2"]) / 2
+  rownames(ref) <- c("lig", "rec")
+  g <- lrmap(ref, sim$coords, sim$types, data.frame(ligand = "lig", receptor = "rec"), lib = rep(100, ncol(ref)), B = 5,
+             min_shift = 150, scales = "contact", min_det = 0, verbose = FALSE)
+  expect_equal(f$table$score, g$table$score, tolerance = 1e-10)
 })
 
 test_that("contact score equals a direct sum over k nearest neighbours", {
@@ -83,11 +91,11 @@ test_that("the Rust backend equals the R backend (scores, null, variance), with 
 
 test_that("lrmap_leak recovers planted leak and matches edgeicg's estimate", {
   s <- lrmap_simulate("touch", size = 900, n_clusters = 8, leak = 0.08, n_genes = 150, seed = 6)
-  lk <- lrmap_leak(s$counts, s$coords, s$types, s$lib, min_cells = 30, verbose = FALSE)
+  lk <- lrmap_leak(s$counts, s$coords, s$types, s$lib, verbose = FALSE)        # defaults on both sides
   med <- stats::median(lk$lambda_raw, na.rm = TRUE)               # planted 0.08 between every touching type pair
   expect_true(med > 0.04 && med < 0.12)
   skip_if_not_installed("edgeicg")
-  f <- edgeicg::edgeicg(s$counts, s$coords, s$types, lib = s$lib, min_cells = 30L, calibrate = FALSE, attribute = FALSE,
+  f <- edgeicg::edgeicg(s$counts, s$coords, s$types, lib = s$lib, calibrate = FALSE, attribute = FALSE,
                         backend = "r", verbose = FALSE)
   P <- f$pairs; ref <- data.frame(receiver = f$types[P$receiver], sender = f$types[P$sender], lambda = P$lambda, mu = P$mu)
   m <- merge(lk, ref, by = c("receiver", "sender"))
@@ -140,9 +148,9 @@ test_that("the expression-only null matches label shuffles; far-apart types are 
 test_that("min_shift shorter than the widest kernel reach warns", {
   s <- lrmap_simulate("touch", size = 600, n_clusters = 4, seed = 2)
   expect_warning(lrmap::lrmap(s$counts, s$coords, s$types, s$lr, lib = s$lib, B = 5, min_shift = 150,
-                              scales = "niche", verbose = FALSE), "min_shift")
+                              scales = "niche", verbose = FALSE, min_blocks = 0, max_shifts = 0), "min_shift")
   expect_no_warning(lrmap::lrmap(s$counts, s$coords, s$types, s$lr, lib = s$lib, B = 5, min_shift = 200,
-                                 scales = c("contact", "paracrine"), verbose = FALSE))
+                                 scales = c("contact", "paracrine"), verbose = FALSE, min_blocks = 0, max_shifts = 0))
 })
 
 test_that("a cell type with a single cell does not break leak removal or the expression scale", {
@@ -153,8 +161,48 @@ test_that("a cell type with a single cell does not break leak removal or the exp
                         scales = c("contact", "expression"), verbose = FALSE))
 })
 
-test_that("fold is NA, not huge, when the expectation is not positive", {
-  expect_equal(lrmap:::.ratio(c(1, -2, 3), c(2, 0, -1)), c(0.5, NA, NA))
+test_that("fold is NA, not huge, when the expectation is not positive, and 0 for a negative score", {
+  expect_equal(lrmap:::.ratio(c(1, -2, 3, -1), c(2, 0, -1, 2)), c(0.5, NA, NA, 0))
+})
+
+test_that("p-values are empirical; tests near the floor get more shifts and the earlier shifts stay the same", {
+  s <- lrmap_simulate("touch", size = 900, n_clusters = 8, induce = 3, seed = 11)
+  run <- function(...) lrmap(s$counts, s$coords, s$types, s$lr, lib = s$lib, scales = "contact", min_shift = 200,
+                             backend = "r", verbose = FALSE, ...)
+  a <- run(B = 40); b <- run(B = 40, max_shifts = 400)
+  expect_true(all(a$table$n_shifts == 40)); expect_true(all(a$table$p >= 1 / 41 - 1e-12))
+  expect_equal(a$table$z_type, b$table$z_type)                      # z from the first B shifts in both
+  tp <- function(f) f$table[f$table$ligand == "L" & f$table$sender == "A" & f$table$receiver == "B", ]
+  expect_equal(tp(b)$n_shifts, 400); expect_lt(tp(b)$p_type, tp(a)$p_type); expect_gte(tp(b)$p_type, 1 / 401 - 1e-12)
+  same <- b$table$n_shifts == 40                                     # not refined: identical to the plain run
+  expect_true(any(same)); expect_equal(b$table$p_type[same], a$table$p_type[same])
+  # a refined test's p equals the one from a plain run with that many shifts (no sampling-variance smoothing)
+  c2 <- run(B = 400); w <- !same & b$table$n_shifts == 400
+  V0 <- abs(b$table$p_type[w] - c2$table$p_type[w]) < 1e-12
+  expect_gt(mean(V0), 0.5)
+  expect_equal(lrmap:::.exceed(c(1, 1), rbind(c(0, 1, 2), c(0, 1, 2)), c(0, 1)), c(2, sum(pnorm(c(-1, 0, 1)))))
+})
+
+test_that("a scale with too few independent neighbourhoods is skipped; the random number stream is untouched", {
+  set.seed(42); u1 <- runif(1); set.seed(42)
+  expect_warning(expect_warning(f <- lrmap::lrmap(sim$counts, sim$coords, sim$types, pairLR, lib = sim$lib, B = 10,
+                                                  min_shift = 150, scales = c("contact", "niche"), verbose = FALSE,
+                                                  max_shifts = 0), "niche not tested"), "min_shift")
+  expect_equal(runif(1), u1)
+  expect_equal(f$settings$skipped, "niche"); expect_equal(unique(f$table$scale), "contact")
+  expect_equal(lrmap:::.n_blocks(cbind(c(0, 10, 310), c(0, 10, 0)), 150), 2)
+  s1 <- lrmap:::.shifts(50, box, 150, 3); s2 <- lrmap:::.shifts(500, box, 150, 3); expect_equal(s2[1:50, ], s1)
+})
+
+test_that("leak = TRUE fits on the graph it removes on, and the coefficients used are returned", {
+  s <- lrmap_simulate("touch", size = 900, n_clusters = 8, leak = 0.08, n_genes = 150, seed = 6)
+  e <- lrmap:::.lk_edges(s$coords, 5); E <- data.frame(recv = e$recv, send = e$send, w = 1)
+  run <- function(leak) lrmap(s$counts, s$coords, s$types, s$lr, lib = s$lib, B = 5, min_shift = 150, scales = "contact",
+                              leak = leak, spill_edges = E, k = 6, verbose = FALSE)
+  a <- run(TRUE); lk <- lrmap_leak(s$counts, s$coords, s$types, s$lib, spill_edges = E, k = 6, verbose = FALSE)
+  b <- run(lk)
+  expect_equal(a$table, b$table); expect_equal(a$leak$lambda, lk$lambda); expect_equal(attr(lk, "design")$k, 6)
+  expect_null(lrmap(s$counts, s$coords, s$types, s$lr, lib = s$lib, B = 5, min_shift = 150, scales = "contact", verbose = FALSE)$leak)
 })
 
 test_that("leak pooling: low-contact pairs get the receiver's pooled value; pool = 'none' leaves them uncorrected", {
@@ -184,4 +232,47 @@ test_that("lrmap_local averages to the table's score (no leak removal)", {
     row <- f$table[f$table$sender == "A" & f$table$receiver == "B" & f$table$scale == s, ]
     expect_equal(mean(loc$local[sim$types == "B"]), row$score, tolerance = 1e-10)
   }
+})
+
+test_that("lrmap_local with the fit's leak averages to the leak-corrected score", {
+  s <- lrmap_simulate("touch", size = 600, n_clusters = 4, leak = 0.05, n_genes = 60, seed = 5)
+  e <- lrmap:::.lk_edges(s$coords, 5); E <- data.frame(recv = e$recv, send = e$send, w = 1)
+  f <- lrmap(s$counts, s$coords, s$types, pairLR, lib = s$lib, B = 5, min_shift = 150, backend = "r", leak = s$leak,
+             leak_min_support = 5, spill_edges = E, scales = c("contact", "paracrine"), verbose = FALSE)
+  expect_true(any(f$leak$status == "ok"))                    # the small section has enough contact at this support
+  f0 <- lrmap(s$counts, s$coords, s$types, pairLR, lib = s$lib, B = 5, min_shift = 150, backend = "r",
+              scales = "contact", verbose = FALSE)
+  for (sc in c("contact", "paracrine")) {
+    loc <- lrmap_local(s$counts, s$coords, s$types, "A", "B", "L", "R", sc, lib = s$lib, leak = f$leak, spill_edges = E)
+    row <- f$table[f$table$sender == "A" & f$table$receiver == "B" & f$table$scale == sc, ]
+    expect_equal(mean(loc$local[s$types == "B"]), row$score, tolerance = 1e-10)
+  }
+  expect_false(isTRUE(all.equal(f$table$score[f$table$scale == "contact"], f0$table$score)))
+  expect_error(lrmap_local(s$counts, s$coords, s$types, "A", "B", "L", "R", lib = s$lib, leak = TRUE), "not available")
+})
+
+test_that("valid receivers per shift: counting from the invalid bins equals counting the cells", {
+  gr <- lrmap:::.grid(sim$coords, box, 25, 8); set.seed(1); nc <- gr$nx * gr$ny
+  sxy <- cbind(sample(0:(gr$nx - 1), 6), sample(0:(gr$ny - 1), 6)); sxy[1, ] <- 0L
+  direct <- function(valid) sapply(1:6, function(v) tabulate(tc[valid[((gr$gx - sxy[v, 1]) %% gr$nx) +
+                                                                      ((gr$gy - sxy[v, 2]) %% gr$ny) * gr$nx + 1]], 4))
+  few <- rep(TRUE, nc); few[sample(nc, 40)] <- FALSE; many <- runif(nc) > 0.6
+  for (valid in list(few, many, rep(TRUE, nc)))
+    expect_equal(lrmap:::.valid_counts(valid, gr, sxy, tc, 4), direct(valid))
+})
+
+test_that("the fitted tail gives a p below the count's floor for a strong pair, and leaves other tests alone", {
+  s <- lrmap_simulate("touch", size = 900, n_clusters = 8, induce = 3, seed = 11)
+  run <- function(...) lrmap(s$counts, s$coords, s$types, s$lr, lib = s$lib, scales = "contact", min_shift = 200,
+                             B = 100, max_shifts = 400, verbose = FALSE, ...)
+  a <- run(); b <- run(tail = TRUE)
+  tp <- function(f) f$table[f$table$ligand == "L" & f$table$sender == "A" & f$table$receiver == "B", ]
+  expect_false(any(a$table$tail)); expect_gte(tp(a)$p_type, 1 / 401 - 1e-12)
+  expect_true(tp(b)$tail); expect_lt(tp(b)$p_type, 1 / 401)
+  expect_equal(b$table$p_type[!b$table$tail], a$table$p_type[!b$table$tail]); expect_true(all(b$table$p_type <= a$table$p_type))
+  # exponential sample: the fitted tail recovers a far quantile within a factor of 3; no statement below the threshold
+  set.seed(1); x <- rexp(1000); top <- lrmap:::.topk(matrix(x, 1), 101)
+  expect_equal(top[1, 1:3], sort(x, decreasing = TRUE)[1:3])
+  p <- lrmap:::.tail_p(12, top, 1000); expect_true(p > exp(-12) / 3 && p < exp(-12) * 3)
+  expect_equal(lrmap:::.tail_p(0.5, top, 1000), 1); expect_equal(lrmap:::.tail_p(12, top[, 1:10, drop = FALSE], 1000), 1)
 })

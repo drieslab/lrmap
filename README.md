@@ -20,7 +20,12 @@ Significance comes from toroidal shifts of the sender layer against the receiver
 
 `lrmap_results()` returns the calls (`test = "type"` by default). The type-level co-location of every sender–receiver pair is in `fit$coloc`.
 
-On a whole breast section (169,528 cells, 15 types, 1,387 CellPhoneDB pairs), the default test called 1.3–2.2% of ligand–receptor tests per scale, against 0.1–0.3% of random gene pairs. The co-location-only test called random pairs at 2.6–4.7%.
+p-values are empirical: the share of shifted layouts whose score reaches the observed one. For the few tests that the shifts almost never reach, a count cannot go below 1 / (1 + shifts), so p comes from a tail fitted to the largest shifted scores (`tail = TRUE`, the default; rows are marked in the `tail` column). Shifted scores are right-skewed, so a normal tail on `z` gives false calls; `z` is kept as an effect size.
+
+- **Shifts:** every test gets `B` shifts (200). Tests that the shifted layouts rarely reach get more, doubling up to `max_shifts` (1,000; raise it for smaller p-values); `n_shifts` reports the number per test.
+- **Section size:** a shift null needs many independent neighbourhoods. A paracrine or niche scale is skipped, with a warning, when fewer than `min_blocks` (400) kernel-sized squares hold cells, which is a tissue about 20 kernel widths across (3 mm for the default niche kernel of 150 µm). Between 20 and 30 kernel widths a warning says the p-values are approximate.
+
+With version 0.1.0 (normal p-values, 200 shifts) on a whole breast section (169,528 cells, 15 types, 1,387 CellPhoneDB pairs), the default test called 1.3–2.2% of ligand–receptor tests per scale, against 0.1–0.3% of random gene pairs. The co-location-only test called random pairs at 2.6–4.7%.
 
 ## Leak
 Transcripts spill between touching cells. Uncorrected, a receptor leaked from a sender into its neighbours looks like an interface signal. `lrmap_leak()` estimates the leak per receiver–sender type pair across many genes:
@@ -36,9 +41,11 @@ Pairs with little contact are pooled toward the median of their receiver type. `
 ```r
 library(lrmap)
 s <- lrmap_simulate("touch", induce = 1, leak = 0.05)
-lk <- lrmap_leak(s$counts, s$coords, s$types, lib = s$lib, min_cells = 30)
+lk <- lrmap_leak(s$counts, s$coords, s$types, lib = s$lib)
+# the simulated section is 1.5 mm: too small for the niche scale, and for the default min_shift
 fit <- lrmap(s$counts, s$coords, s$types, s$lr, lib = s$lib, leak = lk, min_shift = 300,
-             scales = c("contact", "paracrine", "niche", "expression"))
+             scales = c("contact", "paracrine", "expression"))
+fit$leak   # the coefficients that were removed
 fit
 lrmap_results(fit)
 ```
@@ -50,7 +57,7 @@ lrmap_results(fit)
 With [lrmaprs](https://github.com/drieslab/lrmaprs) installed, `backend = "auto"` runs the per-shift loops in Rust.
 
 On the breast section:
-- **CellPhoneDB pairs:** 4.3 min on two threads (200 shifts, three scales, about 13,000 tests per scale).
+- **CellPhoneDB pairs:** 4.3 min on two threads (version 0.1.0: 200 shifts for every test, three scales, about 13,000 tests per scale).
 - **Leak estimate on all 17,423 genes:** 7.8 min.
 - **Peak memory:** 3.1 GB.
 

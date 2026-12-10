@@ -15,9 +15,11 @@ lrmap_leak(
   sigma_p = LEAK_DEF$sigma_p,
   sigma_n = LEAK_DEF$sigma_n,
   bin = LEAK_DEF$bin,
-  min_cells = LEAK_DEF$min_cells,
+  max_k = LEAK_DEF$max_k,
+  min_cells = NULL,
   min_det = LEAK_DEF$min_det,
   min_support = LEAK_DEF$min_support,
+  huber = LEAK_DEF$huber,
   pool = c("median", "q1", "none"),
   block = 300L,
   verbose = TRUE
@@ -41,12 +43,17 @@ from cell outlines; default: k nearest neighbours with weight exp(-d / median d)
 
 \item{k, sigma_p, sigma_n, bin}{neighbourhood settings of the first-stage regression.}
 
-\item{min_cells}{receiver types with fewer cells are not fitted.}
+\item{max_k}{most paracrine neighbours read per cell.}
+
+\item{min_cells}{receiver types with fewer cells are not fitted. Default: twice the coefficients of the
+first-stage regression (1 + 3 per other type), at most 60, as in edgeICG.}
 
 \item{min_det}{gene filter (see \code{genes}).}
 
 \item{min_support}{contact support (the receivers' contact shares of the sender type, summed: about the
 number of fully touching receivers) at which a pair's own estimate gets half the weight in pooling.}
+
+\item{huber}{tuning constant of the Huber regression across genes.}
 
 \item{pool}{how pairs with little contact are handled. "median" (default): every pair's estimate is shrunk
 toward the median of the well-supported pairs (support >= \code{min_support}) of its receiver type (all
@@ -62,7 +69,8 @@ too small to fit) get that median. "q1": the same with the first quartile for \c
 \value{
 data.frame with \code{receiver}, \code{sender}, \code{lambda}, \code{mu} (used for the correction), \code{support}, \code{status}
 ("ok", "low support", "out of range" or "no estimate", prefixed "pooled: " when the pooled value was used),
-and the pair's own estimates \code{lambda_raw}, \code{mu_raw}; attributes \code{n_genes}, \code{pool}.
+and the pair's own estimates \code{lambda_raw}, \code{mu_raw}; attributes \code{n_genes}, \code{pool} and \code{design} (the
+first-stage settings, reused by \code{\link[=lrmap]{lrmap()}} when it removes the leak).
 }
 \description{
 Fits the leak model used by lrmap (\verb{leak = }) and by edgeICG: for each receiver type t and touching sender type

@@ -18,7 +18,13 @@ lrmap_local(
   sigma_p = 25,
   sigma_n = 150,
   bin_p = 8,
-  bin_n = 25
+  bin_n = 25,
+  min_density = 0.1,
+  contact_cap = 3,
+  leak = NULL,
+  leak_pool = c("median", "q1", "none"),
+  leak_min_support = LEAK_DEF$min_support,
+  spill_edges = NULL
 )
 }
 \arguments{
@@ -38,7 +44,12 @@ subunits, receptor: mean).}
 
 \item{lib}{library size per cell (all genes); default: column sums of \code{counts} when it is a matrix.}
 
-\item{k, sigma_p, sigma_n, bin_p, bin_n}{kernel settings, as in \code{\link[=lrmap]{lrmap()}}.}
+\item{k, sigma_p, sigma_n, bin_p, bin_n, min_density, contact_cap}{kernel settings, as in \code{\link[=lrmap]{lrmap()}}.}
+
+\item{leak}{optional leak coefficients, as in \code{\link[=lrmap]{lrmap()}} (not \code{TRUE}): typically \code{fit$leak}, the coefficients
+the fit removed. Default: no leak removal.}
+
+\item{leak_pool, leak_min_support, spill_edges}{as in \code{\link[=lrmap]{lrmap()}}.}
 }
 \value{
 data.frame, one row per cell (in the order of \code{coords}): \code{type}, \code{ligand} (sender cells, else NA),
@@ -48,5 +59,6 @@ data.frame, one row per cell (in the order of \code{coords}): \code{type}, \code
 The per-cell quantities behind one row of an \code{\link[=lrmap]{lrmap()}} table, for maps: the ligand of each sender cell, the
 receptor of each receiver cell, the ligand each receiver is exposed to from sender cells at the chosen scale
 (X_i, with the kernels of \code{\link[=lrmap]{lrmap()}}), and the local score R_i * X_i. Averaged over the receivers, the local
-score is the table's \code{score} (before leak removal).
+score is the table's \code{score}; pass the fit's \code{leak} (and the \code{spill_edges} used) to get the leak-corrected
+values the tests are made on.
 }
