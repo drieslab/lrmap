@@ -8,12 +8,16 @@
 # stage-1 intercept: the receiver type's baseline in a weighted regression of y on the cell's neighbourhood shares
 # (contact, paracrine and niche share of every other type). lambda_tk, mu_tk come from a Huber regression across
 # genes of the stage-1 contact coefficient of sender type k on the touching-sender profile (lambda) and the
-# receiver baseline (mu). Same definitions, defaults and numerics as edgeicg (exposures.R, engine.R setup and
+# receiver baseline (mu). Same definitions, defaults and numerics as edgeicg (a test compares the two on defaults) (exposures.R, engine.R setup and
 # pass 1, niche_stats.R .decompose); the niche share uses lrmap's grid blur (the share is a ratio, so the
 # kernel normalisation cancels).
 
-LEAK_DEF <- list(k = 8, sigma_p = 25, sigma_n = 150, bin = 10, max_k = 400, min_cells = 60L, min_det = 0.01,
-                 huber = 1.345, min_support = 30)
+LEAK_DEF <- list(k = 8, sigma_p = 25, sigma_n = 150, bin = 10, max_k = 400, min_det = 0.01, huber = 1.345,
+                 min_support = 30)
+
+# fewest cells for a receiver type's first-stage regression: twice its coefficients (intercept and the contact,
+# paracrine and niche share of every other type), at most 60 (edgeicg's default without covariates)
+.lk_min_cells <- function(K) min(60L, 2L * (1L + 3L * (K - 1L)))
 
 # touching edges: kNN (k, weight exp(-d / median d)) or user edges (recv, send, w)
 .lk_edges <- function(coords, k, spill_edges = NULL) {
@@ -152,7 +156,10 @@ LEAK_DEF <- list(k = 8, sigma_p = 25, sigma_n = 150, bin = 10, max_k = 400, min_
 #' @param spill_edges optional touching edges (`recv`, `send`, `w`; cell indices in the order of `coords`), e.g.
 #'   from cell outlines; default: k nearest neighbours with weight exp(-d / median d).
 #' @param k,sigma_p,sigma_n,bin neighbourhood settings of the first-stage regression.
-#' @param min_cells receiver types with fewer cells are not fitted.
+#' @param max_k most paracrine neighbours read per cell.
+#' @param min_cells receiver types with fewer cells are not fitted. Default: twice the coefficients of the
+#'   first-stage regression (1 + 3 per other type), at most 60, as in edgeICG.
+#' @param huber tuning constant of the Huber regression across genes.
 #' @param min_det gene filter (see `genes`).
 #' @param min_support contact support (the receivers' contact shares of the sender type, summed: about the
 #'   number of fully touching receivers) at which a pair's own estimate gets half the weight in pooling.
@@ -166,12 +173,14 @@ LEAK_DEF <- list(k = 8, sigma_p = 25, sigma_n = 150, bin = 10, max_k = 400, min_
 #' @param verbose progress messages.
 #' @return data.frame with `receiver`, `sender`, `lambda`, `mu` (used for the correction), `support`, `status`
 #'   ("ok", "low support", "out of range" or "no estimate", prefixed "pooled: " when the pooled value was used),
-#'   and the pair's own estimates `lambda_raw`, `mu_raw`; attributes `n_genes`, `pool`.
+#'   and the pair's own estimates `lambda_raw`, `mu_raw`; attributes `n_genes`, `pool` and `design` (the
+#'   first-stage settings, reused by [lrmap()] when it removes the leak).
 #' @export
 lrmap_leak <- function(counts, coords, types, lib = NULL, genes = NULL, spill_edges = NULL, k = LEAK_DEF$k,
                        sigma_p = LEAK_DEF$sigma_p, sigma_n = LEAK_DEF$sigma_n, bin = LEAK_DEF$bin,
-                       min_cells = LEAK_DEF$min_cells, min_det = LEAK_DEF$min_det, min_support = LEAK_DEF$min_support,
-                       pool = c("median", "q1", "none"), block = 300L, verbose = TRUE) {
+                       max_k = LEAK_DEF$max_k, min_cells = NULL, min_det = LEAK_DEF$min_det,
+                       min_support = LEAK_DEF$min_support, huber = LEAK_DEF$huber, pool = c("median", "q1", "none"),
+                       block = 300L, verbose = TRUE) {
   pool <- match.arg(pool)
   t0 <- proc.time()[[3]]
   say <- function(...) if (verbose) message(sprintf("[lrmap_leak %5.0f s] ", proc.time()[[3]] - t0), sprintf(...))
@@ -182,7 +191,8 @@ lrmap_leak <- function(counts, coords, types, lib = NULL, genes = NULL, spill_ed
   if (is.null(genes)) genes <- rownames(counts)
   if (is.null(lib)) lib <- Matrix::colSums(counts)
   lib <- pmax(as.numeric(lib), 1)
-  o <- utils::modifyList(LEAK_DEF, list(k = k, sigma_p = sigma_p, sigma_n = sigma_n, bin = bin))
+  if (is.null(min_cells)) min_cells <- .lk_min_cells(K)
+  o <- utils::modifyList(LEAK_DEF, list(k = k, sigma_p = sigma_p, sigma_n = sigma_n, bin = bin, max_k = max_k))
   ex <- .lk_exposures(coords, tcode, K, o); ds <- .lk_designs(ex, tcode, K, lib, min_cells)
   rm(ex)
   pairs <- ds$pairs; P_n <- nrow(pairs); fitted <- ds$fitted
@@ -219,7 +229,7 @@ lrmap_leak <- function(counts, coords, types, lib = NULL, genes = NULL, spill_ed
   for (p in seq_len(P_n)) {
     t <- pairs$receiver[p]
     if (anyNA(mbar[p, ]) || anyNA(a[t, ]) || anyNA(b1[p, ])) next
-    dc <- tryCatch(.lk_decompose(b1[p, ], se1[p, ], mbar[p, ], a[t, ], LEAK_DEF$huber), error = function(e) list(lam = 0, mu = 0))
+    dc <- tryCatch(.lk_decompose(b1[p, ], se1[p, ], mbar[p, ], a[t, ], huber), error = function(e) list(lam = 0, mu = 0))
     lam[p] <- dc$lam; mu[p] <- dc$mu
   }
   say("done: %d genes", ncol(a))
@@ -230,7 +240,8 @@ lrmap_leak <- function(counts, coords, types, lib = NULL, genes = NULL, spill_ed
   out <- data.frame(receiver = lev[full$receiver], sender = lev[full$sender], lambda = pl$lambda, mu = pl$mu,
                     support = sp, status = pl$status, lambda_raw = lr0, mu_raw = mr0, stringsAsFactors = FALSE)
   out <- out[order(out$receiver, out$sender), ]; rownames(out) <- NULL
-  structure(out, n_genes = ncol(a), pool = pool)
+  structure(out, n_genes = ncol(a), pool = pool,
+            design = list(k = k, sigma_p = sigma_p, sigma_n = sigma_n, bin = bin, max_k = max_k, min_cells = min_cells))
 }
 
 # leak table from a data.frame or an edgeicg fit (read by field names; edgeicg is not needed)
@@ -264,4 +275,28 @@ lrmap_leak <- function(counts, coords, types, lib = NULL, genes = NULL, spill_ed
   list(W = Matrix::sparseMatrix(i = ct$recv, j = ct$send, x = x, dims = c(n, n)),
        W2 = Matrix::sparseMatrix(i = ct$recv, j = ct$send, x = x^2, dims = c(n, n)),
        cmu = .rsum(wn * lm$mu[cbind(tr, ts)] * het, ct$recv, n))
+}
+
+# The pieces of the leak removal y - W y - cmu * a_t for composition-scale Y (cells x genes, sparse), shared by
+# lrmap() and lrmap_local(). `ct`: touching edges (NULL: k nearest neighbours). Coefficients from lrmap_leak()
+# (and edgeICG fits with a pooling status) are used as given, with the first-stage design they were fitted with;
+# other tables are pooled here. Returns WY, cmu, a (types x genes), W2 (variance of W y) and the table used.
+.leak_removal <- function(leak, Y, coords, tcode, lev, lib, ct, k, pool, min_support, rs = NULL, say = function(...) NULL) {
+  K <- length(lev); ct <- .lk_edges(coords, k, ct)
+  lo <- utils::modifyList(utils::modifyList(LEAK_DEF, list(k = k)), as.list(attr(leak, "design")))
+  lt <- .leak_table(leak)
+  if (is.null(lt$status)) {
+    sup <- .lk_support(ct, tcode, K)
+    ij <- cbind(match(lt$receiver, lev), match(lt$sender, lev)); ok <- stats::complete.cases(ij)
+    lt <- lt[ok, , drop = FALSE]; ij <- ij[ok, , drop = FALSE]
+    pl <- .leak_pool(ij[, 1], lt$lambda, lt$mu, sup[ij], pool, min_support)
+    say("leak: %d of %d receiver-sender pairs pooled (contact support < %g or no usable estimate)",
+        sum(pl$status != "ok"), nrow(lt), min_support)
+    lt$lambda <- pl$lambda; lt$mu <- pl$mu; lt$support <- sup[ij]; lt$status <- pl$status
+  }
+  lw <- .leak_W(ct, tcode, .leak_mats(lt, lev))
+  ds <- .lk_designs(.lk_exposures(coords, tcode, K, lo, rs), tcode, K, lib,
+                    if (is.null(lo$min_cells)) .lk_min_cells(K) else lo$min_cells)
+  a <- .lk_intercepts(ds, Y, K); a[is.na(a)] <- 0
+  list(WY = lw$W %*% Y, cmu = lw$cmu, a = a, W2 = lw$W2, table = lt)
 }

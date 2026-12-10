@@ -17,16 +17,24 @@ lrmap(
   bin_p = 8,
   bin_n = 25,
   B = 200L,
+  max_shifts = 1000L,
+  min_exceed = 10,
+  tail = TRUE,
+  min_blocks = 400,
   min_shift = 450,
   min_det = 0.05,
   min_cells = 30L,
   same_type = FALSE,
   leak = NULL,
   leak_pool = c("median", "q1", "none"),
+  leak_min_support = LEAK_DEF$min_support,
   spill_edges = NULL,
   chunk = NULL,
   grid_mem = 4e+07,
   z_cand = 1.5,
+  n_var = 21L,
+  min_density = 0.1,
+  contact_cap = 3,
   backend = c("auto", "rust", "r"),
   threads = 1L,
   seed = 1L,
@@ -60,7 +68,18 @@ relabelling of cells, no spatial information), on the same tests and values; com
 
 \item{bin_p, bin_n}{grid bins for paracrine and niche (microns); keep at most a third of the kernel width.}
 
-\item{B}{number of toroidal shifts.}
+\item{B}{toroidal shifts every test receives.}
+
+\item{max_shifts}{most shifts a test can receive (see Details); \code{max_shifts = B} turns refinement off.}
+
+\item{min_exceed}{a test stops receiving shifts once this many shifted layouts reached its observed value.}
+
+\item{tail}{fit the tail of the shifted scores for tests with fewer than \code{min_exceed} exceedances (see
+Details). \code{FALSE}: empirical p only, never below 1 / (1 + \code{max_shifts}).}
+
+\item{min_blocks}{fewest sigma x sigma squares holding cells for a paracrine or niche scale to be tested
+(400: the tissue is about 20 kernel widths across). Below it the scale is skipped; below 2.25 times it
+(30 kernel widths) a warning says p-values are approximate. 0 turns the check off.}
 
 \item{min_shift}{minimum shift length (microns).}
 
@@ -80,6 +99,9 @@ values are formed: y - sum_j wn_ij lambda y_j - cmu_i a_t, with a_t the receiver
 \item{leak_pool}{how leak coefficients of pairs with little contact are pooled when \code{leak} is an edgeICG fit or
 a plain table (see \code{\link[=lrmap_leak]{lrmap_leak()}}, argument \code{pool}); tables from \code{\link[=lrmap_leak]{lrmap_leak()}} are used as given.}
 
+\item{leak_min_support}{contact support below which a supplied coefficient (edgeICG fit or plain table) is
+pooled; as \code{min_support} of \code{\link[=lrmap_leak]{lrmap_leak()}}.}
+
 \item{spill_edges}{optional touching edges for the leak correction (\code{recv}, \code{send}, \code{w}; cell indices in the
 order of \code{coords}), e.g. from cell outlines; default: the k nearest neighbours, weight exp(-d / median d).}
 
@@ -89,6 +111,13 @@ order of \code{coords}), e.g. from cell outlines; default: the k nearest neighbo
 
 \item{z_cand}{the ligand-side part of the sampling variance on grid scales is computed for tests with z above
 this before it (adding variance only lowers z).}
+
+\item{n_var}{layouts (the observed one and the first shifts) on which the sampling variance is computed.}
+
+\item{min_density}{on grid scales a receiver counts when the cell density around it is at least this share
+of the median density (receivers facing empty space after a shift are left out).}
+
+\item{contact_cap}{contact edges longer than this many median neighbour distances are dropped.}
 
 \item{backend}{"auto" uses the compiled kernels of the lrmaprs package when it is installed.}
 
@@ -100,7 +129,8 @@ this before it (adding variance only lowers z).}
 }
 \value{
 an \code{LRmap} object: \code{table} (one row per tested sender, receiver, pair and scale), \code{coloc}
-(type-level co-location per scale), \code{n_pairs}, \code{n_covered}, \code{settings}, \code{timing}.
+(type-level co-location per scale), \code{leak} (the coefficients removed, if any), \code{n_pairs}, \code{n_covered},
+\code{settings} (with \code{skipped}: scales not tested for lack of independent neighbourhoods), \code{timing}.
 }
 \description{
 For each sender type A, receiver type B (A != B unless \code{same_type}) and ligand-receptor pair (L, R), the
@@ -114,8 +144,22 @@ sit among ligand-expressing A cells.
 \details{
 The null distribution comes from toroidal shifts of the whole sender layer (cells with their types and
 expression) against the receiver layer: each layer keeps its own spatial pattern, only their alignment is
-broken. z = (score - mean of shifted scores) / their standard deviation; p is one-sided (co-location
-above chance); q is Benjamini-Hochberg within each scale.
+broken. p is empirical and one-sided (co-location above chance): the share of shifted layouts whose score
+reaches the observed one, (1 + exceedances) / (1 + shifts); q is Benjamini-Hochberg within each scale.
+z = (score - mean of shifted scores) / their standard deviation is reported as an effect size only: shifted
+scores are right-skewed, so a normal tail gives false calls.
+
+Every test gets \code{B} shifts. Tests whose shifted layouts reached the observed value fewer than \code{min_exceed}
+times get more (doubling up to \code{max_shifts}); \code{n_shifts} reports the shifts each test received. A count
+alone cannot give a p below 1 / (1 + \code{max_shifts}), which no single pair among more than about 50 tests
+survives after correction at 1,000 shifts. For tests still short of \code{min_exceed}, p therefore comes from a
+tail fitted to the largest shifted scores (generalised Pareto over the top tenth, at least 20 values, shape
+not below 0, i.e. never lighter than exponential); the empirical p is kept when it is smaller. \code{tail} marks
+these rows. \code{tail = FALSE} reports the plain count.
+
+A shift null needs many independent neighbourhoods. With fewer than \code{min_blocks} kernel-sized
+(sigma x sigma) squares holding cells, shifted layouts are too alike and the observed layout stands out by
+chance (false calls on null data whichever p-value is used), so that scale is skipped with a warning.
 
 The score measures co-location: where and at which range communication through a pair is possible. Within
 one co-located pair of cell types, ligand-receptor pairs differ mainly through their expression and its
@@ -123,12 +167,14 @@ spatial pattern; a call does not show that the pair is used. The type-level co-l
 reported separately so pair-level results can be read against it. Giotto's original cell-cell
 communication test (\code{spatCellCellcom}) is the contact-only predecessor of this analysis.
 
-Three tests are reported for every spatial row. \code{q} (with \code{z}, \code{fold}): co-location of ligand-expressing
+Three tests are reported for every spatial row. \code{q} (with \code{p}, \code{z}, \code{fold}): co-location of ligand-expressing
 senders and receptor-expressing receivers against shifted sender layers; this includes the co-location of
-the two cell types, so any pair expressed in two neighbouring types is called. \code{q_type} (with \code{z_type},
+the two cell types, so any pair expressed in two neighbouring types is called. \code{q_type} (with \code{p_type}, \code{z_type},
 \code{fold_type}; the default of \code{\link[=lrmap_results]{lrmap_results()}}): co-location beyond that of the two cell types, i.e. whether
 ligand-high senders sit nearer receptor-high receivers than other cells of the two types do, calibrated by
 the same shifts. \code{q_shuffle}: the same question against shuffling ligand and receptor values within their
-cell types (layout fixed, exact moments); it ignores smooth spatial trends of expression and is
-anti-conservative when they are present.
+cell types (layout fixed, exact moments, normal p); it ignores smooth spatial trends of expression and is
+anti-conservative when they are present. The sampling variance the observed layout has in excess of the
+shifted ones enters \code{z}, and the empirical p: each shifted score then counts with the probability that it
+reaches the observed one. \code{fold} and \code{fold_type} are 0 when a leak-corrected score is negative.
 }
